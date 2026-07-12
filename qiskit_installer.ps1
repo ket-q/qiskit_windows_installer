@@ -1,3 +1,22 @@
+# ==============================================================================
+# QIWI - Qiskit Installer for Windows
+# 
+# (C) 2026 Yonsei University ELC Lab, and other contributors.
+# 
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+# 
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+# 
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+# ==============================================================================
+
 # ==================================================
 # ================ GLOBAL VARIABLES ================
 # ==================================================
@@ -529,13 +548,16 @@ enum MVCRStatus {
 # Function to check if VC++ Redistributable is installed
 function Check-MVCR {
 
-    $Path = "HKLM:\Software\Wow6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*"
+    # Define both 64-bit (Native) and 32-bit (Wow6432Node) registry paths
+    $RegistryPaths = @(
+        "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*",
+        "HKLM:\Software\Wow6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*"
+    )
 
-    # Define architecture-specific requirements
     $RequiredRedistributables = @()
+    
     switch ($CPU_ARCHITECTURE) {
         "ARM64" {
-            # ARM64 needs x86, x64, and ARM64 redistributables
             $RequiredRedistributables = @(
                 "Microsoft Visual C++ 2015-2022 Redistributable (x86)*",
                 "Microsoft Visual C++ 2015-2022 Redistributable (x64)*",
@@ -543,14 +565,12 @@ function Check-MVCR {
             )
         }
         "AMD64" {
-            # AMD64 needs x86 and x64 redistributables
             $RequiredRedistributables = @(
                 "Microsoft Visual C++ 2015-2022 Redistributable (x86)*",
                 "Microsoft Visual C++ 2015-2022 Redistributable (x64)*"
             )
         }
         "x86" {
-            # x86 only needs the x86 redistributable
             $RequiredRedistributables = @(
                 "Microsoft Visual C++ 2015-2022 Redistributable (x86)*"
             )
@@ -560,22 +580,44 @@ function Check-MVCR {
         }
     }
 
-    # Check for the required redistributables
     $AtLeastOneOutdated = $false
 
     foreach ($redistributable in $RequiredRedistributables) {
-        $entry = Get-ItemProperty $Path |
-            Where-Object { $_.DisplayName -like $redistributable } |
-            Select-Object -First 1
+        $entry = $null
+        
+        # Search across all defined registry hives
+        foreach ($path in $RegistryPaths) {
+            $entry = Get-ItemProperty $path -ErrorAction SilentlyContinue |
+                Where-Object { $_.DisplayName -like $redistributable } |
+                Select-Object -First 1
 
+            if ($entry) {
+                break # Exit the inner loop once the redistributable is found
+            }
+        }
+
+        # If it wasn't found in ANY registry path, it is missing
         if (-not $entry) {
             return [MVCRStatus]::NotInstalled
         }
+        
         Log-Status "Found : $($entry.DisplayName)"
 
-        $InstalledVersion = [System.Version]$entry.DisplayVersion
+        # Ensure DisplayVersion exists before casting to avoid [System.Version] parsing errors
+        if ([string]::IsNullOrWhiteSpace($entry.DisplayVersion)) {
+            Log-Status "Warning: DisplayVersion is null or empty for $($entry.DisplayName)"
+            $AtLeastOneOutdated = $true
+            continue
+        }
 
-        if ($InstalledVersion -lt $MVCR_min_version) {
+        try {
+            $InstalledVersion = [System.Version]$entry.DisplayVersion
+            if ($InstalledVersion -lt [System.Version]$MVCR_min_version) {
+                $AtLeastOneOutdated = $true
+            }
+        }
+        catch {
+            Log-Status "Error parsing version string '$($entry.DisplayVersion)' for $($entry.DisplayName)"
             $AtLeastOneOutdated = $true
         }
     }
@@ -610,7 +652,6 @@ function Uninstall-MVCR {
 }
 
 
-
 function Install-MVCR {
     function Install-MVCR-Version($arch, $url) {
         $installerPath = "$env:TEMP\vc_redist.$arch.exe"
@@ -625,22 +666,38 @@ function Install-MVCR {
         }
 
         try {
-            $process = Start-Process -FilePath $installerPath -ArgumentList "/quiet /norestart" -Verb RunAs -PassThru -Wait
+            # Added /install switch explicitly for Burn engine bootstrappers
+            $process = Start-Process -FilePath $installerPath -ArgumentList "/install /quiet /norestart" -Verb RunAs -PassThru -Wait
         } catch {
-            $err_msg = "Installation of MVCR $arch failed`r`nManual check required"
+            $err_msg = "Execution of MVCR $arch installer failed`r`nManual check required"
             Log-Err -firstArg 'fatal' -secondArg $err_msg -listArgs $($_.Exception.Message)
             return
         }
 
-        if ($process.ExitCode -eq 3010) {
-            Log-Status "MVCR $arch installed successfully, but a reboot may be required (Exit Code 3010)"
-        } elseif ($process.ExitCode -ne 0) {
-            $err_msg = "Error during MVCR $arch installation`r`nManual check required"
-            Log-Err -firstArg 'fatal' -secondArg $err_msg -listArgs "Code Error: $($process.ExitCode)"
+        # Evaluate MSI/Bootstrapper Exit Codes
+        switch ($process.ExitCode) {
+            0 {
+                Log-Status "MVCR $arch installed successfully."
+            }
+            1638 {
+                Log-Status "MVCR $arch is already installed or a newer version exists (Exit Code 1638). Bypassing."
+            }
+            3010 {
+                Log-Status "MVCR $arch installed successfully, but a reboot is required (Exit Code 3010)."
+            }
+            1641 {
+                Log-Status "MVCR $arch installed successfully. Reboot initiated by installer (Exit Code 1641)."
+            }
+            default {
+                $err_msg = "Error during MVCR $arch installation`r`nManual check required"
+                Log-Err -firstArg 'fatal' -secondArg $err_msg -listArgs "Code Error: $($process.ExitCode)"
+            }
         }
 
         try {
-            Remove-Item -Path $installerPath -Force
+            if (Test-Path $installerPath) {
+                Remove-Item -Path $installerPath -Force
+            }
         } catch {
             $err_msg = "Couldn't remove MVCR $arch installer`r`nManual check required"
             Log-Err -firstArg 'warn' -secondArg $err_msg -listArgs $($_.Exception.Message)
