@@ -20,7 +20,7 @@
 # ==================================================
 # ================ GLOBAL VARIABLES ================
 # ==================================================
-$QISKIT_WINDOWS_INSTALLER_VERSION = '0.1.14'
+$QISKIT_WINDOWS_INSTALLER_VERSION = '0.1.16'
 
 
 # Stop the script when a cmdlet or a native command fails
@@ -481,6 +481,17 @@ PoSH v. 5 does not automatically check the exit code of native commands.
 Wrap passed native command to check its exit code and throw an exception
 if non-zero.
 
+The exit code is the only criterion for failure. When PoSH v. 5 captures the
+stderr of a native command, each stderr line becomes an error record, and under
+$ErrorActionPreference = 'Stop' the first one is a terminating error, even if
+the command succeeds (exit code 0).The exception would be thrown on the call below, before
+$LASTEXITCODE is checked. We therefore set $ErrorActionPreference to 'Continue'
+inside this function (the assignment is local to the function): stderr output is
+printed, and a command that fails is still detected by its non-zero exit code.
+
+Use this function for native commands only. PowerShell scripts signal failure
+through PowerShell errors, not exit codes, and must run under 'Stop'.
+
 Parameters:
 (1) command: the native command to run
 (2) command arguments: possibly empty list of arguments (usually strings)
@@ -495,8 +506,12 @@ Parameters:
         [string[]] $Arguments = @()
     )
 
+    $ErrorActionPreference = 'Continue'
+
+    $global:LASTEXITCODE = 0
+
     & $Command @Arguments
-    $err = $LASTEXITCODE
+    $err = $global:LASTEXITCODE
 
     if ($err -ne 0) {
         throw "Native command '$Command $Arguments' returned $err"
@@ -534,7 +549,7 @@ function Download-File {
         Log-Err -firstArg 'fatal' -secondArg $err_msg -listArgs $($_.Exception.Message)
         }
 
-    Log-Status 'Download DONE'
+    Log-Status 'Download DONE.'
 
 }
 
@@ -601,11 +616,11 @@ function Check-MVCR {
             return [MVCRStatus]::NotInstalled
         }
         
-        Log-Status "Found : $($entry.DisplayName)"
+        Log-Status "Found: $($entry.DisplayName)"
 
         # Ensure DisplayVersion exists before casting to avoid [System.Version] parsing errors
         if ([string]::IsNullOrWhiteSpace($entry.DisplayVersion)) {
-            Log-Status "Warning: DisplayVersion is null or empty for $($entry.DisplayName)"
+            Log-Status "Warning: DisplayVersion is null or empty for $($entry.DisplayName)."
             $AtLeastOneOutdated = $true
             continue
         }
@@ -617,7 +632,7 @@ function Check-MVCR {
             }
         }
         catch {
-            Log-Status "Error parsing version string '$($entry.DisplayVersion)' for $($entry.DisplayName)"
+            Log-Status "Error parsing version string '$($entry.DisplayVersion)' for $($entry.DisplayName)."
             $AtLeastOneOutdated = $true
         }
     }
@@ -656,7 +671,7 @@ function Install-MVCR {
     function Install-MVCR-Version($arch, $url) {
         $installerPath = "$env:TEMP\vc_redist.$arch.exe"
 
-        Log-Status "Downloading Microsoft Visual C++ Redistributable $arch installer"
+        Log-Status "Downloading Microsoft Visual C++ Redistributable $arch installer."
         try {
             Download-File $url $installerPath
         } catch {
@@ -734,7 +749,7 @@ function Install-VSCode {
     $VSCode_installer_path = Join-Path ${env:TEMP} -ChildPath $VSCode_installer
 
     # Download VSCode
-    Log-Status "Downloading VSCode installer for $CPU_ARCHITECTURE"
+    Log-Status "Downloading VSCode installer for $CPU_ARCHITECTURE."
 
     try {
         Download-File $VSCode_URL $VSCode_installer_path
@@ -747,7 +762,7 @@ function Install-VSCode {
     }
 
     # Install VSCode
-    Log-Status 'Running VSCode installer'
+    Log-Status 'Running VSCode installer.'
     $unattended_args = '/VERYSILENT /MERGETASKS=desktopicon,addtopath,!runcode'
 
     try {
@@ -770,7 +785,7 @@ function Install-VSCode {
         Log-Err -firstArg 'fatal' -secondArg $err_msg -listArgs $($_.Exception.Message)
     }
 
-    Log-Status 'VSCode installation DONE'
+    Log-Status 'VSCode installation DONE.'
 }
 
 
@@ -784,8 +799,8 @@ function Install-VSCode-Extension {
     )
 
     try {
-
-        if ( @(& $CODE_CMD --list-extensions | Where-Object { $_ -match $ext }).Count -ge 1 ) {
+        $installed = Invoke-Native -Command $CODE_CMD -Arguments @('--list-extensions')
+        if ( @($installed | Where-Object { $_ -match $ext }).Count -ge 1 ) {
             Log-Status "VSCode extension $ext already installed"
             return
         }
@@ -814,7 +829,7 @@ function Install-VSCode-Extension {
 
 function Install-pyenv-win {
 
-    Log-Status 'Downloading pyenv-win'
+    Log-Status 'Downloading pyenv-win.'
 
     $pyenv_installer = 'install_pyenv_win.ps1'
     $pyenv_installer_path = Join-Path ${env:TEMP} -ChildPath $pyenv_installer
@@ -847,7 +862,7 @@ function Install-pyenv-win {
 
 
 
-    Log-Status 'Installing pyenv-win'
+    Log-Status 'Installing pyenv-win.'
     try {
         & "${pyenv_installer_path}"
     }
@@ -869,7 +884,7 @@ function Install-pyenv-win {
                 ) -join "`r`n"
         Log-Err -firstArg 'fatal' -secondArg $err_msg -listArgs $($_.Exception.Message)
         }
-    Log-Status 'DONE'
+    Log-Status 'DONE.'
 }
 
 
@@ -882,7 +897,7 @@ function Check-pyenv-List {
         [string]$ver
     )
     try {
-        $versions = & $PYENV_EXE install -l
+        $versions = Invoke-Native -Command $PYENV_EXE -Arguments @('install', '-l')
     }
     catch {
         $err_msg = (
@@ -897,10 +912,10 @@ function Check-pyenv-List {
 
     # \b means we only match on word boundaries.
     if ( !($versions -match "\b${version_pattern}\b") ) {
-        Log-Status "pyenv does not list Python version '$ver'"
+        Log-Status "pyenv does not list Python version '$ver'."
         return $false
     }
-    Log-Status "pyenv supports Python version $ver"
+    Log-Status "pyenv supports Python version $ver."
     return $true
 }
 
@@ -1020,10 +1035,10 @@ Import the symengine Python module from the Python interpreter. The symengine
 module is a Python wrapper for a machine-code library and thus error-prone for
 installation failures.
 #>
-    Log-Status 'Testing the symengine Python module'
+    Log-Status 'Testing the symengine Python module.'
     try {
         Invoke-Native -Command $VENV_PYTHON -Arguments @('-c', 'import symengine')
-        Log-Status 'PASSED'
+        Log-Status 'PASSED.'
     }
     catch {
         $err_msg = (
@@ -1040,7 +1055,7 @@ function Test-qiskit-version {
 .SYNOPSIS
 Import the qiskit version number, and compare it to the expected version.
 #>
-    Log-Status 'Testing installed Qiskit version number'
+    Log-Status 'Testing installed Qiskit version number.'
 
     try {
         $py_cmd = 'from qiskit import __version__; print(__version__)'
@@ -1054,7 +1069,7 @@ Import the qiskit version number, and compare it to the expected version.
     }
 
     if ( $v -eq $qiskit_version ) {
-        Log-Status "Detected Qiskit version number $v"
+        Log-Status "Detected Qiskit version number $v."
     } else {
         $err_msg = (
                 "Qiskit version number check failed"
@@ -1072,7 +1087,7 @@ function Setup-Qiskit {
             Position = 1)]
         [string]$qiskit_output
     )
-    Log-Status "Still working"
+    Log-Status "Still working."
     $qiskit_output = $qiskit_output -replace '\s*\(latest\)$', ''
 
     $qiskit_version = $qiskit_output.Replace("qiskit_", "")
@@ -1516,7 +1531,7 @@ try {
     Log-Err -firstArg 'fatal' -secondArg $err_msg -listArgs $($_.Exception.Message)
 }
 
-Write-Header 'Step 2b/18 Check installed softwares'
+Write-Header 'Step 2b/18: Check installed software'
 
 $VSCode_license_status = $false
 $MVCR_license_status = $false
@@ -1527,10 +1542,10 @@ $Pyenv_license_status = $false
 
 
 if ((Test-Path $USER_CODE_EXE) -or (Test-Path $SYS_CODE_EXE)) {
-    Log-Status "VS Code is installed"
+    Log-Status "VS Code is installed."
     $VSCode_license_status = $true
 } else {
-    Log-Status "VS Code is not installed"
+    Log-Status "VS Code is not installed."
 }
 
 
@@ -1539,25 +1554,25 @@ if ((Test-Path $USER_CODE_EXE) -or (Test-Path $SYS_CODE_EXE)) {
 $CheckResult = Check-MVCR
 switch ($CheckResult) {
     ([MVCRStatus]::NotInstalled) {
-        Log-Status "Microsoft Visual C++ Redistributable (MVCR) is not installed. The latest version will be installed"
+        Log-Status "Microsoft Visual C++ Redistributable (MVCR) was not detected. The latest version will be installed."
     }
 
     ([MVCRStatus]::Outdated) {
-        Log-Status "An older version of Microsoft Visual C++ Redistributable is installed. The latest version will be installed"
+        Log-Status "An older version of Microsoft Visual C++ Redistributable is installed. The latest version will be installed."
     }
 
     ([MVCRStatus]::UpToDate) {
-        Log-Status "Latest version of Microsoft Visual C++ Redistributable is already installed"
+        Log-Status "Latest version of Microsoft Visual C++ Redistributable is already installed."
         $MVCR_license_status = $true
 
     }
 }
 
 if (Test-Path $PYENV_EXE) {
-    Log-Status "Pyenv is already installed"
+    Log-Status "Pyenv is already installed."
     $Pyenv_license_status = $true
 } else {
-    Log-Status "Pyenv is not installed"
+    Log-Status "Pyenv is not installed."
 }
 
 #
@@ -1692,13 +1707,13 @@ catch {
 #
 
 
-Write-Header 'Step 5/18 Installing Microsoft Visual C++ Redistributable (MVCR)'
+Write-Header 'Step 5/18: Install Microsoft Visual C++ Redistributable (MVCR)'
 
 $CheckResult = Check-MVCR
 
 switch ($CheckResult) {
     ([MVCRStatus]::NotInstalled) {
-        Log-Status "Microsoft Visual C++ Redistributable (MVCR) is not installed at all. The latest version will be installed"
+        Log-Status "Microsoft Visual C++ Redistributable (MVCR) was not detected. Attempting to install the latest version."
         try {
             Install-MVCR
         } catch {
@@ -1711,7 +1726,7 @@ switch ($CheckResult) {
     }
 
     ([MVCRStatus]::Outdated) {
-        Log-Status "An older version of Microsoft Visual C++ Redistributable is installed. The latest version will be installed"
+        Log-Status "An older version of Microsoft Visual C++ Redistributable is installed. The latest version will be installed."
         try {
             #Uninstall-MVCR
             Install-MVCR
@@ -1725,7 +1740,7 @@ switch ($CheckResult) {
     }
 
     ([MVCRStatus]::UpToDate) {
-        Log-Status "Latest version is already installed"
+        Log-Status "Latest version is already installed."
     }
 }
 
@@ -1747,7 +1762,7 @@ try {
         }
 
 if (!((Test-Path $USER_CODE_EXE) -or (Test-Path $SYS_CODE_EXE))) {
-    Log-Status 'VSCode not installed, running installer'
+    Log-Status 'VSCode not installed, running installer.'
     Install-VSCode
     Refresh-PATH
     # Ensure VScode installation succeeded:
@@ -1758,26 +1773,26 @@ if (!((Test-Path $USER_CODE_EXE) -or (Test-Path $SYS_CODE_EXE))) {
             ) -join "`r`n"
             Log-Err -firstArg 'fatal' -secondArg $err_msg
         } else {
-        Log-Status 'VSCode installation succeeded'
+        Log-Status 'VSCode installation succeeded.'
     }
 } else {
-    Log-Status 'VSCode already installed'
+    Log-Status 'VSCode already installed.'
 }
 
 if(Test-Path $SYS_CODE_EXE) {
-        Log-Status "System-wide VScode already installed"
+        Log-Status "System-wide VScode already installed."
         $global:CODE_EXE = $SYS_CODE_EXE
 	$global:CODE_CMD = $SYS_CODE_CMD
     } else {
-        Log-Status "User VScode already installed"
+        Log-Status "User VScode already installed."
         $global:CODE_EXE = $USER_CODE_EXE
         $global:CODE_CMD = $USER_CODE_CMD
 	}
 
-Log-Status 'Installing VSCode Python extension'
+Log-Status 'Installing VSCode Python extension.'
 Install-VSCode-Extension 'ms-python.python'
 
-Log-Status 'Installing VSCode Jupyter extension'
+Log-Status 'Installing VSCode Jupyter extension.'
 Install-VSCode-Extension 'ms-toolsai.jupyter'
 
 
@@ -1785,7 +1800,16 @@ Write-Header 'Step 6b/18: Preloading VSCode extensions'
 
 
 
-Invoke-Native -Command $CODE_CMD -Arguments @('--disable-workspace-trust')
+try {
+    Invoke-Native -Command $CODE_CMD -Arguments @('--disable-workspace-trust')
+}
+catch {
+    $err_msg = (
+        'Launching VS Code to preload extensions failed at Step 6b',
+        'Manual check required.'
+        ) -join "`r`n"
+    Log-Err -firstArg 'fatal' -secondArg $err_msg -listArgs $($_.Exception.Message)
+}
 
 $timeout = 10
 $elapsed = 0
@@ -1828,7 +1852,7 @@ try {
 #
 Write-Header 'Step 7/18: Install pyenv-win'
 if ( !(Test-Path $PYENV_EXE) ) {
-    Log-Status 'pyenv-win not installed, running installer'
+    Log-Status 'pyenv-win not installed, running installer.'
     Install-pyenv-win
     Refresh-PATH
     Refresh-pyenv_Env
@@ -1840,10 +1864,10 @@ if ( !(Test-Path $PYENV_EXE) ) {
             ) -join "`r`n"
             Log-Err -firstArg 'fatal' -secondArg $err_msg -listArgs $($_.Exception.Message)
         } else {
-        Log-Status 'pyenv-win installation succeeded'
+        Log-Status 'pyenv-win installation succeeded.'
     }
 } else {
-    Log-Status 'pyenv-win already installed'
+    Log-Status 'pyenv-win already installed.'
 }
 
 #
@@ -2001,8 +2025,7 @@ try {
     # create venv
     Invoke-Native -Command $PYENV_EXE -Arguments @('exec', $PYENV_PYTHON_EXE, '-m', 'venv', $MY_VENV_DIR)
     # activate venv
-    Invoke-Native -Command "${MY_VENV_DIR}\Scripts\activate.ps1" -Arguments @()
-
+    & "${MY_VENV_DIR}\Scripts\activate.ps1"
     $VENV_PYTHON = "${MY_VENV_DIR}\Scripts\python.exe"
     $VENV_PIP = "${MY_VENV_DIR}\Scripts\pip.exe"
 
@@ -2110,7 +2133,7 @@ try {
 Write-Header "Step 17/18: testing the installation in $MY_VENV_DIR"
 Test-symeng-Module
 try {
-    Invoke-Native -Command "${MY_VENV_DIR}\Scripts\activate.ps1"
+    & "${MY_VENV_DIR}\Scripts\activate.ps1"
     Test-qiskit-Version
 } catch {
     $err_msg = (
@@ -2155,7 +2178,7 @@ catch {
 
 
 
-Log-Status "INSTALLATION DONE"
+Log-Status "INSTALLATION DONE."
 Log-Status "You can close this window."
 
 Start-Sleep -Seconds 600
