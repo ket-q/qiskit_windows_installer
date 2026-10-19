@@ -83,7 +83,11 @@ function Invoke-Native {
     
     Wrap passed native command to check its exit code and throw an exception
     if non-zero.
-        
+
+    stderr is merged into the pipeline (2>&1) so that each stderr line, which
+    arrives as an ErrorRecord, can be written to the console and the log via
+    Output. stdout lines are passed through unchanged.
+
     Parameters:
     (1) command: the native command to run
     (2) command arguments: possibly empty list of arguments (usually strings)
@@ -101,7 +105,15 @@ function Invoke-Native {
         $cmd_args = $args[1..($args.Count-1)]
     }
     
-    & $cmd $cmd_args
+    $ErrorActionPreference = 'Continue'
+
+    & $cmd $cmd_args 2>&1 | ForEach-Object {
+        if ($_ -is [System.Management.Automation.ErrorRecord]) {
+            Output "STDERR: $($_.ToString())"
+        } else {
+            $_
+        }
+    }
     $err = $LASTEXITCODE
 
     if ( $err -ne 0 ) {

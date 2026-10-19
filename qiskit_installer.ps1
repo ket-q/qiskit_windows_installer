@@ -20,14 +20,14 @@
 # ==================================================
 # ================ GLOBAL VARIABLES ================
 # ==================================================
-$QISKIT_WINDOWS_INSTALLER_VERSION = '0.1.16'
+$QISKIT_WINDOWS_INSTALLER_VERSION = '0.1.17'
 
 
 # Stop the script when a cmdlet or a native command fails
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-$CPU_ARCHITECTURE_CODE = [int](Get-CimInstance Win32_Processor).Architecture
+$CPU_ARCHITECTURE_CODE = [int](Get-CimInstance Win32_Processor | Select-Object -First 1).Architecture
 
 # Mapping of CPU Architecture Codes to Names
 $archMap = @{
@@ -37,7 +37,7 @@ $archMap = @{
     3  = "PowerPC"
     5  = "ARM"
     6  = "Itanium"
-    9  = "AMD64"
+    9  = "x86-64"
     12 = "ARM64"
 }
 
@@ -58,7 +58,7 @@ $PYTHON_VERSION = '3.12.2' # 3.13 not working because ray requires Python 3.12
 
 switch ($CPU_ARCHITECTURE) {
     'x86'   { $PYTHON_VERSION = "$PYTHON_VERSION-win32" }   # For x86 systems, use the win32 version
-    'AMD64' { $PYTHON_VERSION = $PYTHON_VERSION }            # For AMD64 systems, no change needed
+    'x86-64' { $PYTHON_VERSION = $PYTHON_VERSION }           # For x86-64 systems, no change needed
     'ARM64' { $PYTHON_VERSION = $PYTHON_VERSION }      # For ARM64 systems, use the arm version
     default {
         $err_msg = (
@@ -91,6 +91,14 @@ $global:CODE_CMD = $null
 $global:CODE_EXE = $null
 $PYENV_EXE = "$env:USERPROFILE\.pyenv\pyenv-win\bin\pyenv.bat"
 $PYENV_PYTHON_EXE = Join-Path $env:USERPROFILE ".pyenv\pyenv-win\versions\$PYTHON_VERSION\python.exe"
+
+# Unattended mode, used by CI (.github/workflows/test.yml):
+# QIWI_UNATTENDED=1      .. no config window, no "Press Enter" prompt, no final sleep
+# QIWI_QISKIT_VERSION    .. Qiskit version to install, e.g. '2.4.2' (required when unattended)
+# QIWI_CONFIG_URL        .. base URL of the requirements files (curl syntax, file:/// works)
+$UNATTENDED = ($env:QIWI_UNATTENDED -eq '1')
+$CONFIG_URL = 'https://raw.githubusercontent.com/ket-q/qiskit_windows_installer/refs/heads/main/resources/config'
+if ($env:QIWI_CONFIG_URL) { $CONFIG_URL = $env:QIWI_CONFIG_URL.TrimEnd('/') }
 
 
 
@@ -269,6 +277,7 @@ one or more error variables
 
     if (($firstArg -eq 'fatal') -and $have_error) {
         Write-Notice-Logfile
+        if ($UNATTENDED) { exit 1 }
         Read-Host "The program encountered a fatal error. Please check the logfile. Press Enter to close the console..."
         exit 1
     }
@@ -374,8 +383,8 @@ will be possible on this computer:
 
     try {
 
-        if (($CPU_ARCHITECTURE -eq 'AMD64')) {
-            Log-Status "AMD64 processor detected."
+        if (($CPU_ARCHITECTURE -eq 'x86-64')) {
+            Log-Status "x86-64 processor detected."
 
         } elseif (($CPU_ARCHITECTURE -eq 'x86')) {
             Log-Status "x86 processor detected."
@@ -384,7 +393,7 @@ will be possible on this computer:
             Log-Status "ARM64 processor detected."
         } else {
             $err_msg = (
-        "The installer currently only supports the 'AMD64','x86' and 'ARM64' architecture.",
+        "The installer currently only supports the 'x86-64', 'x86' and 'ARM64' architecture.",
         "Failed inside Check-Installation-Platform function"
         ) -join "`r`n"
         Log-Err -firstArg 'fatal' -secondArg $err_msg
@@ -489,6 +498,11 @@ $LASTEXITCODE is checked. We therefore set $ErrorActionPreference to 'Continue'
 inside this function (the assignment is local to the function): stderr output is
 printed, and a command that fails is still detected by its non-zero exit code.
 
+stderr is merged into the pipeline (2>&1) so that each stderr line, which
+arrives as an ErrorRecord, can be written to the console and the log via
+Output. stdout lines are passed through unchanged, so callers can still
+capture the command's output.
+
 Use this function for native commands only. PowerShell scripts signal failure
 through PowerShell errors, not exit codes, and must run under 'Stop'.
 
@@ -510,7 +524,13 @@ Parameters:
 
     $global:LASTEXITCODE = 0
 
-    & $Command @Arguments
+    & $Command @Arguments 2>&1 | ForEach-Object {
+        if ($_ -is [System.Management.Automation.ErrorRecord]) {
+            Output "STDERR: $($_.ToString())"
+        } else {
+            $_
+        }
+    }
     $err = $global:LASTEXITCODE
 
     if ($err -ne 0) {
@@ -579,7 +599,7 @@ function Check-MVCR {
                 "Microsoft Visual C++ 2022 Redistributable (Arm64)*"
             )
         }
-        "AMD64" {
+        "x86-64" {
             $RequiredRedistributables = @(
                 "Microsoft Visual C++ 2015-2022 Redistributable (x86)*",
                 "Microsoft Visual C++ 2015-2022 Redistributable (x64)*"
@@ -669,7 +689,7 @@ function Uninstall-MVCR {
 
 function Install-MVCR {
     function Install-MVCR-Version($arch, $url) {
-        $installerPath = "$env:TEMP\vc_redist.$arch.exe"
+        $installerPath = Join-Path $env:TEMP (Split-Path $url -Leaf)
 
         Log-Status "Downloading Microsoft Visual C++ Redistributable $arch installer."
         try {
@@ -721,12 +741,12 @@ function Install-MVCR {
 
     Install-MVCR-Version 'x86' "https://aka.ms/vs/17/release/vc_redist.x86.exe"
 
-    if ($CPU_ARCHITECTURE -eq 'ARM64' -or $CPU_ARCHITECTURE -eq 'AMD64') {
-        Install-MVCR-Version 'x64' "https://aka.ms/vs/17/release/vc_redist.x64.exe"
+    if ($CPU_ARCHITECTURE -eq 'ARM64' -or $CPU_ARCHITECTURE -eq 'x86-64') {
+        Install-MVCR-Version 'x86-64' "https://aka.ms/vs/17/release/vc_redist.x64.exe"
     }
 
     if ($CPU_ARCHITECTURE -eq 'ARM64') {
-        Install-MVCR-Version 'arm64' "https://aka.ms/vs/17/release/vc_redist.arm64.exe"
+        Install-MVCR-Version 'ARM64' "https://aka.ms/vs/17/release/vc_redist.arm64.exe"
     }
 }
 
@@ -736,7 +756,7 @@ function Install-VSCode {
     # Determine installer URL based on architecture
     switch ($CPU_ARCHITECTURE) {
         'x86'   { $VSCode_URL = 'https://code.visualstudio.com/sha/download?build=stable&os=win32-user' }
-        'AMD64' { $VSCode_URL = 'https://code.visualstudio.com/sha/download?build=stable&os=win32-x64-user' }
+        'x86-64' { $VSCode_URL = 'https://code.visualstudio.com/sha/download?build=stable&os=win32-x64-user' }
         'ARM64' { $VSCode_URL = 'https://code.visualstudio.com/sha/download?build=stable&os=win32-arm64-user' }
         default {
             $err_msg = "Unsupported CPU architecture '$CPU_ARCHITECTURE' for VSCode installation."
@@ -760,6 +780,11 @@ function Install-VSCode {
         ) -join "`r`n"
         Log-Err -firstArg 'fatal' -secondArg $err_msg -listArgs $($_.Exception.Message)
     }
+
+    # Log what we got, so a failing launch can be told apart from a bad download
+    $size = (Get-Item $VSCode_installer_path).Length
+    $sig = (Get-AuthenticodeSignature $VSCode_installer_path).Status
+    Log-Status "VSCode installer: $size bytes, signature $sig."
 
     # Install VSCode
     Log-Status 'Running VSCode installer.'
@@ -1087,7 +1112,6 @@ function Setup-Qiskit {
             Position = 1)]
         [string]$qiskit_output
     )
-    Log-Status "Still working."
     $qiskit_output = $qiskit_output -replace '\s*\(latest\)$', ''
 
     $qiskit_version = $qiskit_output.Replace("qiskit_", "")
@@ -1098,7 +1122,9 @@ function Setup-Qiskit {
     $requirements_file = 'requirements_'+ $qwi_vstr +'.txt'
     #$requirements_file = "symeng_requirements.txt"
 
-    $req_URL = "https://raw.githubusercontent.com/ket-q/qiskit_windows_installer/refs/heads/main/resources/config/${requirements_file}"
+    $req_URL = "${CONFIG_URL}/${requirements_file}"
+
+    Log-Status "Selected Qiskit $qiskit_version (requirements file: $requirements_file)."
 
     return $qiskit_version, $qwi_vstr, $requirements_file, $req_URL
 }
@@ -1111,70 +1137,426 @@ function Setup-Qiskit {
 function Config-window{
     Add-Type -AssemblyName PresentationFramework
 
-    $window = New-Object System.Windows.Window
-    $window.Title = "Qiskit Windows Installer"
-    $window.Width = 900
-    $window.Height = 750
-    $window.Background = New-Object System.Windows.Media.SolidColorBrush([System.Windows.Media.Color]::FromRgb(35, 35, 35))
+    # Layout and styles of the window. The license rows and the Qiskit versions
+    # are filled in from code below.
+    # Keep this markup ASCII-only and write other characters as XML character
+    # references (&#x...;): Windows PowerShell 5.1 reads this file as ANSI.
+    $xaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Qiskit Installer for Windows"
+        Width="820" SizeToContent="Height"
+        WindowStartupLocation="CenterScreen" ResizeMode="CanMinimize"
+        Background="#161616" Foreground="#F4F4F4"
+        FontFamily="Segoe UI" FontSize="14" UseLayoutRounding="True">
+    <Window.Resources>
+        <SolidColorBrush x:Key="SurfaceBrush" Color="#262626"/>
+        <SolidColorBrush x:Key="SurfaceBorderBrush" Color="#393939"/>
+        <SolidColorBrush x:Key="FieldBrush" Color="#393939"/>
+        <SolidColorBrush x:Key="HoverBrush" Color="#4C4C4C"/>
+        <SolidColorBrush x:Key="LineBrush" Color="#6F6F6F"/>
+        <SolidColorBrush x:Key="TextBrush" Color="#F4F4F4"/>
+        <SolidColorBrush x:Key="MutedTextBrush" Color="#C6C6C6"/>
+        <SolidColorBrush x:Key="SubtleTextBrush" Color="#8D8D8D"/>
+        <SolidColorBrush x:Key="AccentBrush" Color="#0F62FE"/>
+        <SolidColorBrush x:Key="AccentHoverBrush" Color="#0050E6"/>
+        <SolidColorBrush x:Key="AccentPressedBrush" Color="#002D9C"/>
+        <SolidColorBrush x:Key="FocusBrush" Color="#4589FF"/>
+        <SolidColorBrush x:Key="LinkBrush" Color="#78A9FF"/>
+        <SolidColorBrush x:Key="LinkHoverBrush" Color="#A6C8FF"/>
+
+        <Style x:Key="Card" TargetType="Border">
+            <Setter Property="Background" Value="{StaticResource SurfaceBrush}"/>
+            <Setter Property="BorderBrush" Value="{StaticResource SurfaceBorderBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="8"/>
+            <Setter Property="Padding" Value="24,20"/>
+            <Setter Property="Margin" Value="0,0,0,16"/>
+        </Style>
+
+        <Style x:Key="SectionTitle" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="18"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Margin" Value="0,0,0,6"/>
+        </Style>
+
+        <Style x:Key="SectionText" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource MutedTextBrush}"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="Margin" Value="0,0,0,12"/>
+        </Style>
+
+        <!-- One row of the license list. The negative margin lines the
+             checkbox up with the card text while the hover background
+             reaches into the card padding. -->
+        <Style x:Key="LicenseRow" TargetType="Border">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="CornerRadius" Value="6"/>
+            <Setter Property="Padding" Value="10,9"/>
+            <Setter Property="Margin" Value="-10,0"/>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="#333333"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+
+        <Style TargetType="CheckBox">
+            <Setter Property="Foreground" Value="{StaticResource TextBrush}"/>
+            <Setter Property="FontSize" Value="15"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="CheckBox">
+                        <Grid Background="Transparent">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Grid Width="20" Height="20" VerticalAlignment="Center">
+                                <Border x:Name="FocusRing" Margin="-4" CornerRadius="7" BorderThickness="2"
+                                        BorderBrush="{StaticResource FocusBrush}" Visibility="Hidden"/>
+                                <Border x:Name="Box" CornerRadius="4" BorderThickness="2"
+                                        BorderBrush="{StaticResource SubtleTextBrush}" Background="Transparent">
+                                    <Path x:Name="Mark" Data="M 3,8 L 6.5,11.5 L 13,4.5" Stroke="White"
+                                          StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                          StrokeLineJoin="Round" Visibility="Hidden"/>
+                                </Border>
+                            </Grid>
+                            <ContentPresenter Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center"
+                                              RecognizesAccessKey="True"/>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Box" Property="BorderBrush" Value="{StaticResource TextBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Box" Property="Background" Value="{StaticResource AccentBrush}"/>
+                                <Setter TargetName="Box" Property="BorderBrush" Value="{StaticResource AccentBrush}"/>
+                                <Setter TargetName="Mark" Property="Visibility" Value="Visible"/>
+                            </Trigger>
+                            <MultiTrigger>
+                                <MultiTrigger.Conditions>
+                                    <Condition Property="IsChecked" Value="True"/>
+                                    <Condition Property="IsMouseOver" Value="True"/>
+                                </MultiTrigger.Conditions>
+                                <Setter TargetName="Box" Property="Background" Value="{StaticResource AccentHoverBrush}"/>
+                                <Setter TargetName="Box" Property="BorderBrush" Value="{StaticResource AccentHoverBrush}"/>
+                            </MultiTrigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="FocusRing" Property="Visibility" Value="Visible"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style TargetType="Hyperlink">
+            <Setter Property="Foreground" Value="{StaticResource LinkBrush}"/>
+            <Setter Property="TextDecorations" Value="{x:Null}"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Foreground" Value="{StaticResource LinkHoverBrush}"/>
+                    <Setter Property="TextDecorations" Value="Underline"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+
+        <!-- Outlined button, used for Cancel and for secondary actions -->
+        <Style x:Key="SecondaryButton" TargetType="Button">
+            <Setter Property="Foreground" Value="{StaticResource TextBrush}"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderBrush" Value="{StaticResource LineBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="FontSize" Value="14"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Padding" Value="20,0"/>
+            <Setter Property="Height" Value="40"/>
+            <Setter Property="MinWidth" Value="120"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Grid>
+                            <Border x:Name="FocusRing" Margin="-4" CornerRadius="9" BorderThickness="2"
+                                    BorderBrush="{StaticResource FocusBrush}" Visibility="Hidden"/>
+                            <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="6"
+                                    Padding="{TemplateBinding Padding}">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                  RecognizesAccessKey="True"/>
+                            </Border>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="FocusRing" Property="Visibility" Value="Visible"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="{StaticResource FieldBrush}"/>
+                </Trigger>
+                <Trigger Property="IsPressed" Value="True">
+                    <Setter Property="Background" Value="{StaticResource HoverBrush}"/>
+                </Trigger>
+                <Trigger Property="IsEnabled" Value="False">
+                    <Setter Property="Foreground" Value="{StaticResource SubtleTextBrush}"/>
+                    <Setter Property="BorderBrush" Value="{StaticResource SurfaceBorderBrush}"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+
+        <!-- Filled button for the main action of the window -->
+        <Style x:Key="PrimaryButton" TargetType="Button" BasedOn="{StaticResource SecondaryButton}">
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="Background" Value="{StaticResource AccentBrush}"/>
+            <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}"/>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="{StaticResource AccentHoverBrush}"/>
+                    <Setter Property="BorderBrush" Value="{StaticResource AccentHoverBrush}"/>
+                </Trigger>
+                <Trigger Property="IsPressed" Value="True">
+                    <Setter Property="Background" Value="{StaticResource AccentPressedBrush}"/>
+                    <Setter Property="BorderBrush" Value="{StaticResource AccentPressedBrush}"/>
+                </Trigger>
+                <Trigger Property="IsEnabled" Value="False">
+                    <Setter Property="Foreground" Value="{StaticResource SubtleTextBrush}"/>
+                    <Setter Property="Background" Value="{StaticResource FieldBrush}"/>
+                    <Setter Property="BorderBrush" Value="{StaticResource FieldBrush}"/>
+                    <Setter Property="Cursor" Value="Arrow"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+
+        <!-- The whole ComboBox field opens the drop-down; this toggle only catches the clicks -->
+        <ControlTemplate x:Key="ComboBoxToggle" TargetType="ToggleButton">
+            <Border Background="Transparent"/>
+        </ControlTemplate>
+
+        <Style TargetType="ComboBox">
+            <Setter Property="Foreground" Value="{StaticResource TextBrush}"/>
+            <Setter Property="FontSize" Value="15"/>
+            <Setter Property="Height" Value="40"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ComboBox">
+                        <Grid>
+                            <Border x:Name="Field" Background="{StaticResource FieldBrush}"
+                                    BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="6"/>
+                            <ContentPresenter Margin="14,0,40,0" VerticalAlignment="Center" IsHitTestVisible="False"
+                                              Content="{TemplateBinding SelectionBoxItem}"
+                                              ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"/>
+                            <TextBlock x:Name="Placeholder" Margin="14,0,40,0" VerticalAlignment="Center"
+                                       IsHitTestVisible="False" Text="Select a version"
+                                       Foreground="{StaticResource SubtleTextBrush}" Visibility="Hidden"/>
+                            <Path x:Name="Arrow" Margin="0,0,16,0" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                  Data="M 0,0 L 5,5 L 10,0" Stroke="{StaticResource MutedTextBrush}"
+                                  StrokeThickness="1.5" IsHitTestVisible="False"/>
+                            <ToggleButton Template="{StaticResource ComboBoxToggle}" Focusable="False" ClickMode="Press"
+                                          IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"/>
+                            <Popup x:Name="PART_Popup" Placement="Bottom" VerticalOffset="4" AllowsTransparency="True"
+                                   Focusable="False" PopupAnimation="Fade"
+                                   IsOpen="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
+                                <!-- Margin leaves room for the shadow -->
+                                <Grid Margin="0,0,10,10"
+                                      MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}"
+                                      MaxHeight="{TemplateBinding MaxDropDownHeight}">
+                                    <Border Background="#333333" CornerRadius="6">
+                                        <Border.Effect>
+                                            <DropShadowEffect BlurRadius="14" ShadowDepth="3" Opacity="0.6"/>
+                                        </Border.Effect>
+                                    </Border>
+                                    <Border BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
+                                            CornerRadius="6" Padding="4">
+                                        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                            <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/>
+                                        </ScrollViewer>
+                                    </Border>
+                                </Grid>
+                            </Popup>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="SelectedItem" Value="{x:Null}">
+                                <Setter TargetName="Placeholder" Property="Visibility" Value="Visible"/>
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Field" Property="Background" Value="{StaticResource HoverBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                                <Setter TargetName="Field" Property="BorderBrush" Value="{StaticResource FocusBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsDropDownOpen" Value="True">
+                                <Setter TargetName="Field" Property="BorderBrush" Value="{StaticResource FocusBrush}"/>
+                                <Setter TargetName="Arrow" Property="Data" Value="M 0,5 L 5,0 L 10,5"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style TargetType="ComboBoxItem">
+            <Setter Property="Foreground" Value="{StaticResource TextBrush}"/>
+            <Setter Property="FontSize" Value="15"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ComboBoxItem">
+                        <Border x:Name="Item" Background="Transparent" CornerRadius="4" Padding="10,8">
+                            <ContentPresenter/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsHighlighted" Value="True">
+                                <Setter TargetName="Item" Property="Background" Value="{StaticResource HoverBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="Item" Property="Background" Value="{StaticResource AccentBrush}"/>
+                            </Trigger>
+                            <MultiTrigger>
+                                <MultiTrigger.Conditions>
+                                    <Condition Property="IsSelected" Value="True"/>
+                                    <Condition Property="IsHighlighted" Value="True"/>
+                                </MultiTrigger.Conditions>
+                                <Setter TargetName="Item" Property="Background" Value="{StaticResource AccentHoverBrush}"/>
+                            </MultiTrigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Slim scroll bar that matches the dark theme -->
+        <Style TargetType="ScrollBar">
+            <Setter Property="Width" Value="10"/>
+            <Setter Property="MinWidth" Value="10"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ScrollBar">
+                        <Track x:Name="PART_Track" IsDirectionReversed="True">
+                            <Track.Thumb>
+                                <Thumb>
+                                    <Thumb.Template>
+                                        <ControlTemplate TargetType="Thumb">
+                                            <Border Background="{StaticResource LineBrush}" CornerRadius="3" Margin="2"/>
+                                        </ControlTemplate>
+                                    </Thumb.Template>
+                                </Thumb>
+                            </Track.Thumb>
+                        </Track>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="Orientation" Value="Horizontal">
+                                <Setter TargetName="PART_Track" Property="IsDirectionReversed" Value="False"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <Trigger Property="Orientation" Value="Horizontal">
+                    <Setter Property="Width" Value="Auto"/>
+                    <Setter Property="MinWidth" Value="0"/>
+                    <Setter Property="Height" Value="10"/>
+                    <Setter Property="MinHeight" Value="10"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+    </Window.Resources>
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel Margin="32,24,32,8">
+                <!-- The 800x350 logo picture has wide transparent margins: show it at 70%
+                     scale and crop to the lettering (y 100 to 200 in the original picture) -->
+                <Grid Height="76" ClipToBounds="True">
+                    <Image Width="560" Height="245" VerticalAlignment="Top" Margin="-14,-67,0,0"
+                           Source="https://github.com/ket-q/qiskit_windows_installer/blob/main/resources/assets/QIWI_logo_white.png?raw=true"/>
+                </Grid>
+                <TextBlock x:Name="VersionText" HorizontalAlignment="Center" Margin="0,8,0,24"
+                           FontSize="12" Foreground="{StaticResource SubtleTextBrush}"/>
+
+                <Border Style="{StaticResource Card}">
+                    <StackPanel>
+                        <TextBlock Style="{StaticResource SectionTitle}" Text="License agreements"/>
+                        <TextBlock Style="{StaticResource SectionText}">
+                            The Qiskit Installer for Windows will install the following software packages on your
+                            computer. By checking each box and continuing,
+                            <Run FontWeight="SemiBold" Foreground="{StaticResource TextBrush}">you agree to respect the following license agreements:</Run>
+                        </TextBlock>
+                        <StackPanel x:Name="LicenseList"/>
+                    </StackPanel>
+                </Border>
+
+                <Border Style="{StaticResource Card}">
+                    <StackPanel>
+                        <TextBlock Style="{StaticResource SectionTitle}" Text="Qiskit version"/>
+                        <TextBlock Style="{StaticResource SectionText}" Text="Select the Qiskit version you wish to install."/>
+                        <DockPanel LastChildFill="False">
+                            <ComboBox x:Name="VersionComboBox" DockPanel.Dock="Left" Width="260"/>
+                            <!-- Hidden for now: the selected file is not used yet -->
+                            <Button x:Name="CustomRequirementsButton" DockPanel.Dock="Right" Visibility="Collapsed"
+                                    Style="{StaticResource SecondaryButton}">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock FontFamily="Segoe MDL2 Assets" FontSize="16" Text="&#xED25;"
+                                               VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                    <TextBlock Text="Select custom requirements file&#x2026;" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Button>
+                        </DockPanel>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
+
+        <!-- The buttons stay visible when the content above has to scroll -->
+        <Border Grid.Row="1" BorderBrush="{StaticResource SurfaceBorderBrush}" BorderThickness="0,1,0,0" Padding="32,16">
+            <DockPanel>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                    <Button x:Name="CancelButton" Content="Cancel" Style="{StaticResource SecondaryButton}"
+                            IsCancel="True" Margin="0,0,12,0"/>
+                    <Button x:Name="ContinueButton" Content="Continue" Style="{StaticResource PrimaryButton}"
+                            IsEnabled="False"/>
+                </StackPanel>
+                <TextBlock x:Name="HintText" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,16,0"
+                           Foreground="{StaticResource SubtleTextBrush}"/>
+            </DockPanel>
+        </Border>
+    </Grid>
+</Window>
+'@
+
+    $window = [Windows.Markup.XamlReader]::Parse($xaml)
+
+    $licenseList = $window.FindName('LicenseList')
+    $comboBox = $window.FindName('VersionComboBox')
+    $buttonCustomRequirements = $window.FindName('CustomRequirementsButton')
+    $buttonProceed = $window.FindName('ContinueButton')
+    $buttonCancel = $window.FindName('CancelButton')
+    $hintText = $window.FindName('HintText')
+
+    $window.FindName('VersionText').Text = "Version $QISKIT_WINDOWS_INSTALLER_VERSION"
+
+    # The window grows with its content, but not beyond the screen. Past that,
+    # the content scrolls and the buttons at the bottom stay in view.
+    $window.MaxHeight = [System.Windows.SystemParameters]::WorkArea.Height
 
 
-
-    # Logo ImageBlock
-    $logoBlock = New-Object System.Windows.Controls.Image
-    $logoBlock.HorizontalAlignment = "Center"
-
-    # Create a BitmapImage and set the Uri to the raw GitHub image URL
-    $logoBlock.Margin = [System.Windows.Thickness]::new(0,-40,0,0)
-
-    $bitmap = New-Object System.Windows.Media.Imaging.BitmapImage
-    $bitmap.BeginInit()
-    $bitmap.UriSource = New-Object System.Uri("https://github.com/ket-q/qiskit_windows_installer/blob/main/resources/assets/QIWI_logo_white.png?raw=true", [System.UriKind]::Absolute)
-    $bitmap.EndInit()
-
-    # Set the source of the Image control
-    $logoBlock.Source = $bitmap
-    $logoBlock.Width = 750
-    $logoBlock.Height = 250
-
-
-
-
-    # Notice TextBlock
-    $textBlock = New-Object System.Windows.Controls.TextBlock
-    $textBlock.Text = "The Qiskit Installer for WIndows will install the following software packages on your computer."
-    $textBlock.TextWrapping = [System.Windows.TextWrapping]::Wrap
-    $textBlock.Margin = [System.Windows.Thickness]::new(-20,-100,10,0)
-    $textBlock.FontSize = 20
-    $textBlock.HorizontalAlignment = "Center"
-    $textBlock.FontStyle = [System.Windows.FontStyles]::Italic
-    $textBlock.FontFamily = "Segoe UI"
-    $textBlock.Foreground = [System.Windows.Media.Brushes]::White
-
-
-    # Notice TextBlock
-    $textBlock2 = New-Object System.Windows.Controls.TextBlock
-    $textBlock2.TextWrapping = [System.Windows.TextWrapping]::Wrap
-    $textBlock2.Margin = [System.Windows.Thickness]::new(10,-30,30,20)
-    $textBlock2.FontSize = 20
-    $textBlock2.FontFamily = "Segoe UI"
-
-    # First part - white color
-    $run1 = New-Object System.Windows.Documents.Run "By validating the checkbox and continuing the execution, you "
-    $run1.FontWeight = "Bold"
-    $run1.Foreground = [System.Windows.Media.Brushes]::White
-
-
-    # Second part - red color
-    $run2 = New-Object System.Windows.Documents.Run "agree to respect the following license agreements:"
-    $run2.FontWeight = "Bold"
-    $run2.Foreground = [System.Windows.Media.Brushes]::Red
-
-    # Add both runs to the TextBlock
-    $textBlock2.Inlines.Add($run1)
-    $textBlock2.Inlines.Add($run2)
-
-
-    # Function to create a checkbox with a hyperlink
+    # Function to add a row with a checkbox and a license hyperlink to the license list
     function Create-CheckboxWithLink {
         param (
             [string]$checkBoxContent,
@@ -1183,25 +1565,19 @@ function Config-window{
         )
 
         $checkBox = New-Object System.Windows.Controls.CheckBox
-        $checkBox.Margin = [System.Windows.Thickness]::new(5)
-        $checkBox.Width = 500
-        $checkBox.Height = 40
-        $checkBox.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Left
+        $checkBox.Content = $checkBoxContent
         $checkBox.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-
-        $textBlock = New-Object System.Windows.Controls.TextBlock
-        $textBlock.Margin = [System.Windows.Thickness]::new(0, -3, 0, 0)
-        $textBlock.Inlines.Add($checkBoxContent)
-        $textBlock.FontSize = 18
-        $textBlock.FontFamily = "Segoe UI"
-        $textBlock.Foreground = [System.Windows.Media.Brushes]::White
-        $textBlock.HorizontalAlignment = "Left"
 
         $hyperlink = New-Object System.Windows.Documents.Hyperlink
         $hyperlink.Inlines.Add($linkText)
-        $hyperlink.Foreground = [System.Windows.Media.Brushes]::LightSkyBlue
-        $hyperlink.Cursor = [System.Windows.Input.Cursors]::Hand
         $hyperlink.Tag = $url  # Store the URL in the Tag property
+
+        # "Open in new window" icon after the link text
+        $linkIcon = New-Object System.Windows.Documents.Run ([string][char]0xE8A7)
+        $linkIcon.FontFamily = "Segoe MDL2 Assets"
+        $linkIcon.FontSize = 11
+        $hyperlink.Inlines.Add(" ")
+        $hyperlink.Inlines.Add($linkIcon)
 
         # Event handler that retrieves the URL from the Tag property
         $hyperlink.Add_Click({
@@ -1212,176 +1588,70 @@ function Config-window{
             }
         })
 
-        $textBlock.Inlines.Add(" ")
-        $textBlock.Inlines.Add($hyperlink)
-        $checkBox.Content = $textBlock
+        $linkBlock = New-Object System.Windows.Controls.TextBlock
+        $linkBlock.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+        $linkBlock.Inlines.Add($hyperlink)
+        [System.Windows.Controls.Grid]::SetColumn($linkBlock, 1)
+
+        # The link sits next to the checkbox rather than inside it, so that
+        # clicking the link does not toggle the checkbox.
+        $linkColumn = New-Object System.Windows.Controls.ColumnDefinition
+        $linkColumn.Width = [System.Windows.GridLength]::Auto
+        $grid = New-Object System.Windows.Controls.Grid
+        $grid.ColumnDefinitions.Add((New-Object System.Windows.Controls.ColumnDefinition))
+        $grid.ColumnDefinitions.Add($linkColumn)
+        $null = $grid.Children.Add($checkBox)
+        $null = $grid.Children.Add($linkBlock)
+
+        $row = New-Object System.Windows.Controls.Border
+        $row.Style = $window.FindResource('LicenseRow')
+        $row.Child = $grid
+        $null = $licenseList.Children.Add($row)
 
         return $checkBox
     }
 
-    # Checkboxes
-    $checkBoxInstaller = Create-CheckboxWithLink "Qiskit Windows Installer" "(Installer License Agreement)" "https://github.com/ket-q/qiskit_windows_installer/blob/main/LICENSE"
-    $checkBoxPython = Create-CheckboxWithLink "Python" "(Python License Agreement)" "https://docs.python.org/3/license.html"
-    $checkBoxQiskit = Create-CheckboxWithLink "Qiskit" "(Qiskit License Agreement)" "https://quantum.ibm.com/terms"
-
+    # Checkboxes, in display order
+    $checkBoxPython = Create-CheckboxWithLink "Python" "Python License Agreement" "https://docs.python.org/3/license.html"
+    $checkBoxQiskit = Create-CheckboxWithLink "Qiskit" "Qiskit License Agreement" "https://quantum.ibm.com/terms"
 
     if (-not $VSCode_license_status) {
-    $checkBoxVSCode = Create-CheckboxWithLink "VSCode" "(VSCode EULA)" "https://code.visualstudio.com/license"
+        $checkBoxVSCode = Create-CheckboxWithLink "VSCode" "VSCode EULA" "https://code.visualstudio.com/license"
     }
     if (-not $Pyenv_license_status) {
-        $checkBoxPyenv = Create-CheckboxWithLink "Pyenv-win" "(Pyenv License Agreement)" "https://github.com/pyenv-win/pyenv-win/blob/master/LICENSE"
+        $checkBoxPyenv = Create-CheckboxWithLink "Pyenv-win" "Pyenv License Agreement" "https://github.com/pyenv-win/pyenv-win/blob/master/LICENSE"
     }
-
     if (-not $MVCR_license_status) {
-        $checkBoxVisualC = Create-CheckboxWithLink "Visual C++ Redistributable" "(Visual C++ License Agreement)" "https://visualstudio.microsoft.com/license-terms/vs2022-cruntime/"
+        $checkBoxVisualC = Create-CheckboxWithLink "Visual C++ Redistributable" "Visual C++ License Agreement" "https://visualstudio.microsoft.com/license-terms/vs2022-cruntime/"
     }
 
+    $checkBoxInstaller = Create-CheckboxWithLink "Qiskit Windows Installer" "Installer License Agreement" "https://github.com/ket-q/qiskit_windows_installer/blob/main/LICENSE"
 
-
-    # Button Styles
-    $cornerRadius = New-Object System.Windows.CornerRadius(15)
-
-    function Create-RoundedButton {
-        param (
-            [string]$content,
-            [string]$color
-        )
-
-        # Create the button
-        $button = New-Object System.Windows.Controls.Button
-        $button.Content = $content
-        $button.Width = 150
-        $button.Height = 50
-        $button.FontSize = 22
-        $button.FontWeight = "Bold"
-        $button.FontFamily = "Segoe UI"
-        $button.Background = [System.Windows.Media.Brushes]::$color
-        $button.Foreground = [System.Windows.Media.Brushes]::White
-        $button.BorderBrush = $color
-
-        $button.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Center
-        $button.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-
-        # Create a Border with rounded corners
-        $border = New-Object System.Windows.Controls.Border
-        $border.Width = $button.Width + 30
-        $border.CornerRadius = $cornerRadius
-        $border.Background = $button.Background
-        $border.Child = $button
-
-        return $border, $button
-    }
-
-
-    # Create buttons
-    $borderProceed, $buttonProceed = Create-RoundedButton "Continue" "DarkGreen"
-    $borderCancel, $buttonCancel = Create-RoundedButton "Cancel" "DarkRed"
-
-    $borderCancel.Margin = [System.Windows.Thickness]::new(0, 10, 0, 0)
-
-
-
-    # Add MouseEnter and MouseLeave event to both buttons
-    $buttonProceed.Add_MouseEnter({
-        $buttonProceed.Foreground = [System.Windows.Media.Brushes]::Black
-        $borderProceed.Background = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Color]::FromRgb(190, 230, 253))
-
-    })
-    $buttonProceed.Add_MouseLeave({
-        $buttonProceed.Background = [System.Windows.Media.Brushes]::DarkGreen
-        $borderProceed.Background = [System.Windows.Media.Brushes]::DarkGreen
-        $buttonProceed.Foreground = [System.Windows.Media.Brushes]::White
-
-    })
-
-    $buttonCancel.Add_MouseEnter({
-        $buttonCancel.Foreground = [System.Windows.Media.Brushes]::Black
-        $borderCancel.Background = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Color]::FromRgb(190, 230, 253))
-
-    })
-    $buttonCancel.Add_MouseLeave({
-        $buttonCancel.Background = [System.Windows.Media.Brushes]::DarkRed
-        $borderCancel.Background = [System.Windows.Media.Brushes]::DarkRed
-        $buttonCancel.Foreground = [System.Windows.Media.Brushes]::White
-
-    })
-
-
-
-
-    $buttonProceed.Add_IsEnabledChanged({
-        if (-not $buttonProceed.IsEnabled) {
-            $buttonProceed.Foreground = [System.Windows.Media.Brushes]::DarkGray
-            $borderProceed.Background = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Color]::FromRgb(244, 244, 244))  # Red color
-            } else {
-            $buttonProceed.Background = [System.Windows.Media.Brushes]::DarkGreen
-            $buttonProceed.Foreground = [System.Windows.Media.Brushes]::White
-            $borderProceed.Background = [System.Windows.Media.Brushes]::DarkGreen
-        }
-    })
-
-
-
-    $buttonProceed.IsEnabled = $false
-
-    # Notice TextBlock
-    $textQiskit = New-Object System.Windows.Controls.TextBlock
-    $textQiskit.TextWrapping = [System.Windows.TextWrapping]::Wrap
-    $textQiskit.Margin = [System.Windows.Thickness]::new(10,0,30,0)
-    $textQiskit.FontSize = 20
-    $textQiskit.FontFamily = "Segoe UI"
-    $textQiskit.FontWeight = "Bold"
-
-    # First part - normal white text
-    $run1 = New-Object System.Windows.Documents.Run "Please also "
-    $run1.Foreground = [System.Windows.Media.Brushes]::White
-
-    # Red part - emphasized text
-    $run2 = New-Object System.Windows.Documents.Run "select the Qiskit Version "
-    $run2.Foreground = [System.Windows.Media.Brushes]::Red
-
-    # Last part - normal white text
-    $run3 = New-Object System.Windows.Documents.Run "you wish to install:"
-    $run3.Foreground = [System.Windows.Media.Brushes]::White
-
-    # Add the runs to the TextBlock
-    $textQiskit.Inlines.Add($run1)
-    $textQiskit.Inlines.Add($run2)
-    $textQiskit.Inlines.Add($run3)
-
-
-    # Create the ComboBox
-    $comboBox = New-Object Windows.Controls.ComboBox
-    $comboBox.Width = 200
-    $comboBox.Height = 35
-    $comboBox.FontSize = 20
-    $comboBox.Margin = '10'
-    $comboBox.HorizontalAlignment = "Left"
 
     $global:checkSelection = $false
 
 
     $global:qiskit_selection = $null
 
-    
+
     $apiUrl = "https://api.github.com/repos/ket-q/qiskit_windows_installer/contents/resources/config?ref=main"
 
     try {
         # 1. Fetch file list from GitHub
         $files = Invoke-RestMethod -Uri $apiUrl -Method Get
 
-        # 2. Extract and format the version strings
+        # 2. Extract and format the version strings, newest version first
         # Converts "requirements_qiskit_1_4_5.txt" -> "qiskit_1.4.5" -> "qiskit_1.4.5" (replacing underscores with dots after the prefix)
+        # Versions are compared as numbers, so that e.g. 2.10.0 sorts above 2.9.0
         $versions = $files | Where-Object { $_.name -match "qiskit_([\d_]+)" } | ForEach-Object {
             $rawVersion = $Matches[1] # e.g., "1_4_5"
             "qiskit_" + $rawVersion.Replace("_", ".") # e.g., "qiskit_1.4.5"
-        }
+        } | Sort-Object { $_.Replace("qiskit_", "") -as [version] } -Descending
 
         # 3. Populate the ComboBox
         foreach ($v in $versions) {
             $item = New-Object System.Windows.Controls.ComboBoxItem
             $item.Content = $v
-            $item.FontSize = 20
             # Store the original filename structure in Tag for easy URL building later
             $item.Tag = "requirements_" + $v.Replace(".", "_") + ".txt"
             $null = $comboBox.Items.Add($item)
@@ -1390,18 +1660,6 @@ function Config-window{
     catch {
         Write-Error "Failed to retrieve versions: $_"
     }
-
-    # Event handler for selection changed
-    $comboBox.Add_SelectionChanged({
-        $selectedItem = $comboBox.SelectedItem
-        $global:qiskit_selection = $($selectedItem.Content)
-
-        if ($null -ne $selectedItem) {
-            $global:checkSelection = $true
-        }
-
-        & $checkBoxChangedHandler
-    })
 
 
     # Checkbox event handler
@@ -1415,7 +1673,30 @@ function Config-window{
         if ($null -ne $checkBoxPyenv -and -not $checkBoxPyenv.IsChecked) { $allChecked = $false }
         if ($null -ne $checkBoxVisualC -and -not $checkBoxVisualC.IsChecked) { $allChecked = $false }
         $buttonProceed.IsEnabled = $allChecked -and $global:checkSelection
+
+        # Tell the user what is still missing before they can continue
+        if (-not $allChecked -and -not $global:checkSelection) {
+            $hintText.Text = "Accept all license agreements and select a Qiskit version to continue."
+        } elseif (-not $allChecked) {
+            $hintText.Text = "Accept all license agreements to continue."
+        } elseif (-not $global:checkSelection) {
+            $hintText.Text = "Select a Qiskit version to continue."
+        } else {
+            $hintText.Text = ""
+        }
     }
+
+    # Event handler for selection changed
+    $comboBox.Add_SelectionChanged({
+        $selectedItem = $comboBox.SelectedItem
+        $global:qiskit_selection = $($selectedItem.Content)
+
+        if ($null -ne $selectedItem) {
+            $global:checkSelection = $true
+        }
+
+        & $checkBoxChangedHandler
+    })
 
     $checkBoxInstaller.Add_Checked($checkBoxChangedHandler)
     $checkBoxPython.Add_Checked($checkBoxChangedHandler)
@@ -1432,37 +1713,18 @@ function Config-window{
     if ($checkBoxVisualC)   { $checkBoxVisualC.Add_Unchecked($checkBoxChangedHandler) }
     if ($checkBoxVSCode)    { $checkBoxVSCode.Add_Unchecked($checkBoxChangedHandler) }
 
-    # StackPanel Layout
-    $stackPanel = New-Object System.Windows.Controls.StackPanel
-    $null = $stackPanel.Children.Add($logoBlock)
-    $null = $stackPanel.Children.Add($textBlock)
-    $null = $stackPanel.Children.Add($textBlock2)
-    $null = $stackPanel.Children.Add($checkBoxPython)
-    $null = $stackPanel.Children.Add($checkBoxQiskit)
-    if ($checkBoxVSCode)   { $null = $stackPanel.Children.Add($checkBoxVSCode) }
-    if ($checkBoxPyenv)    { $null = $stackPanel.Children.Add($checkBoxPyenv) }
-    if ($checkBoxVisualC)  { $null = $stackPanel.Children.Add($checkBoxVisualC) }
-    $null = $stackPanel.Children.Add($checkBoxInstaller)
-    $null = $stackPanel.Children.Add($textQiskit)
-    $null = $stackPanel.Children.Add($comboBox)
-    $null = $stackPanel.Children.Add($borderProceed)
-    $null = $stackPanel.Children.Add($borderCancel)
-
-    $window.Content = $stackPanel
-
-    #Resize of the window
-
-    $baseHeight = 800
-    $checkboxHeight = 40
-    $missingCount = 0
-
-    if (-not $checkBoxVSCode)   { $missingCount++ }
-    if (-not $checkBoxPyenv)    { $missingCount++ }
-    if (-not $checkBoxVisualC)  { $missingCount++ }
-
-    $window.Height = $baseHeight - ($missingCount * $checkboxHeight)
+    # Show the initial hint
+    & $checkBoxChangedHandler
 
 
+    # Custom requirements file button: only opens the file picker for now,
+    # the selected file is not used yet.
+    $buttonCustomRequirements.Add_Click({
+        $fileDialog = New-Object Microsoft.Win32.OpenFileDialog
+        $fileDialog.Title = "Select a custom requirements file"
+        $fileDialog.Filter = "Requirements files (*.txt)|*.txt|All files (*.*)|*.*"
+        $null = $fileDialog.ShowDialog($window)
+    })
 
 
     # License acceptance tracking
@@ -1581,8 +1843,13 @@ if (Test-Path $PYENV_EXE) {
 
 Write-Header 'Step 3/18: Config window (licences and qiskit version)'
 try {
-    $result, $qiskit_output = Config-window
-
+    if ($UNATTENDED) {
+        if (!$env:QIWI_QISKIT_VERSION) { throw 'QIWI_UNATTENDED=1 requires QIWI_QISKIT_VERSION' }
+        $result, $qiskit_output = $true, "qiskit_$env:QIWI_QISKIT_VERSION"
+        Log-Status "Unattended mode: installing $qiskit_output"
+    } else {
+        $result, $qiskit_output = Config-window
+    }
 }
 catch {
     $err_msg = (
@@ -1594,11 +1861,11 @@ catch {
 }
 
 if (!$result){ #User didn't accept the software Licence, program should stop
-    $err_msg = (
-        'User refused the software licences or closed the window in Step 3',
-        'Manual check required.'
-        ) -join "`r`n"
-    Log-Err -firstArg 'fatal' -secondArg $err_msg
+    # A cancel is not an error, so exit here directly: Log-Err only exits when
+    # it is given an error value, and would show the fatal-error notice.
+    Log-Status 'User refused the software licences or closed the window in Step 3.'
+    Log-Status 'Installation cancelled. Nothing was installed.'
+    exit 1
     }
 
 try {
@@ -2181,4 +2448,4 @@ catch {
 Log-Status "INSTALLATION DONE."
 Log-Status "You can close this window."
 
-Start-Sleep -Seconds 600
+if (!$UNATTENDED) { Start-Sleep -Seconds 600 }
