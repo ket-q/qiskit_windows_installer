@@ -1,0 +1,10 @@
+qiskit[visualization]==2.6.3
+symengine==0.13.0  # pinned because v. 0.14 not working due to DLL load bug
+qiskit-ibm-runtime==0.53.0
+qiskit-aer==0.18.4
+qiskit-ibm-transpiler==0.19.0
+qiskit-serverless==0.39.1
+qiskit-ibm-catalog==0.23.1
+networkx==2.8.5
+colorama==0.4.4
+jupyter==1.1.1

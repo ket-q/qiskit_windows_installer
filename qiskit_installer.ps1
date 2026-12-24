@@ -1527,7 +1527,7 @@ function Config-window{
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <ScrollViewer x:Name="ContentScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
             <StackPanel Margin="32,24,32,8">
                 <!-- The 800x350 logo picture has wide transparent margins: show it at 70%
                      scale and crop to the lettering (y 100 to 200 in the original picture) -->
@@ -1538,57 +1538,88 @@ function Config-window{
                 <TextBlock x:Name="VersionText" HorizontalAlignment="Center" Margin="0,8,0,24"
                            FontSize="12" Foreground="{StaticResource SubtleTextBrush}"/>
 
-                <Border Style="{StaticResource Card}">
-                    <StackPanel>
-                        <TextBlock Style="{StaticResource SectionTitle}" Text="License agreements"/>
-                        <TextBlock Style="{StaticResource SectionText}">
-                            The Qiskit Installer for Windows will install the following software packages on your
-                            computer. By checking each box and continuing,
-                            <Run FontWeight="SemiBold" Foreground="{StaticResource TextBrush}">you agree to respect the following license agreements:</Run>
-                        </TextBlock>
-                        <StackPanel x:Name="LicenseList"/>
-                    </StackPanel>
-                </Border>
-
-                <Border Style="{StaticResource Card}">
-                    <StackPanel>
-                        <TextBlock Style="{StaticResource SectionTitle}" Text="Qiskit version"/>
-                        <TextBlock Style="{StaticResource SectionText}" Text="Select the Qiskit version you wish to install."/>
-                        <DockPanel LastChildFill="False">
-                            <ComboBox x:Name="VersionComboBox" DockPanel.Dock="Left" Width="260"/>
-                            <!-- Shown once a custom file is selected, to go back to the version list -->
-                            <Button x:Name="ClearCustomRequirementsButton" DockPanel.Dock="Right"
-                                    Style="{StaticResource SecondaryButton}" MinWidth="40" Padding="0" Width="40"
-                                    Margin="8,0,0,0" Visibility="Collapsed" ToolTip="Clear custom requirements file">
-                                <TextBlock FontFamily="Segoe MDL2 Assets" FontSize="12" Text="&#xE711;"/>
-                            </Button>
-                            <Button x:Name="CustomRequirementsButton" DockPanel.Dock="Right"
-                                    Style="{StaticResource SecondaryButton}">
-                                <StackPanel Orientation="Horizontal">
-                                    <TextBlock FontFamily="Segoe MDL2 Assets" FontSize="16" Text="&#xED25;"
-                                               VerticalAlignment="Center" Margin="0,0,10,0"/>
-                                    <TextBlock x:Name="CustomRequirementsText" Text="Select custom requirements file&#x2026;"
-                                               VerticalAlignment="Center" MaxWidth="240" TextTrimming="CharacterEllipsis"/>
-                                </StackPanel>
-                            </Button>
-                        </DockPanel>
-                        <TextBlock x:Name="CustomRequirementsInfo" Margin="0,12,0,0" TextWrapping="Wrap"
-                                   Foreground="{StaticResource MutedTextBrush}" Visibility="Collapsed"/>
-                    </StackPanel>
-                </Border>
-
-                <!-- Secondary settings, kept more compact than the cards above -->
-                <Border Style="{StaticResource Card}" Padding="24,12">
-                    <StackPanel>
-                        <TextBlock Style="{StaticResource SectionTitle}" Text="Options" FontSize="14" Margin="0,0,0,2"/>
-                        <Border Style="{StaticResource LicenseRow}" Padding="10,6">
-                            <CheckBox x:Name="OpenNotebookCheckBox" IsChecked="True" FontSize="13">
-                                <TextBlock TextWrapping="Wrap"
-                                           Text="Open VS Code with the IBM Quantum account setup notebook after installation"/>
-                            </CheckBox>
+                <!-- Two pages in the same place. The main page is hidden rather than
+                     collapsed, so that the window keeps its size when switching. -->
+                <Grid>
+                    <StackPanel x:Name="MainPage">
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <TextBlock Style="{StaticResource SectionTitle}" Text="License agreements"/>
+                                <TextBlock Style="{StaticResource SectionText}">
+                                    The Qiskit Installer for Windows will install the following software packages on your
+                                    computer. By checking each box and continuing,
+                                    <Run FontWeight="SemiBold" Foreground="{StaticResource TextBrush}">you agree to respect the following license agreements:</Run>
+                                </TextBlock>
+                                <StackPanel x:Name="LicenseList"/>
+                            </StackPanel>
                         </Border>
+
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <TextBlock Style="{StaticResource SectionTitle}" Text="Qiskit version"/>
+                                <TextBlock Style="{StaticResource SectionText}" Text="Select the Qiskit version you wish to install."/>
+                                <DockPanel>
+                                    <ComboBox x:Name="VersionComboBox" DockPanel.Dock="Left" Width="260"/>
+                                    <TextBlock x:Name="CustomRequirementsInfo" Margin="16,0,0,0" TextWrapping="Wrap"
+                                               VerticalAlignment="Center" Foreground="{StaticResource MutedTextBrush}"
+                                               Visibility="Collapsed"/>
+                                </DockPanel>
+                            </StackPanel>
+                        </Border>
+
+                        <Button x:Name="AdvancedButton" Style="{StaticResource SecondaryButton}"
+                                HorizontalAlignment="Left" Margin="0,0,0,16">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="Advanced setup" VerticalAlignment="Center"/>
+                                <TextBlock FontFamily="Segoe MDL2 Assets" FontSize="10" Text="&#xE76C;"
+                                           VerticalAlignment="Center" Margin="10,2,0,0"/>
+                            </StackPanel>
+                        </Button>
                     </StackPanel>
-                </Border>
+
+                    <StackPanel x:Name="AdvancedPage" Visibility="Collapsed">
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <TextBlock Style="{StaticResource SectionTitle}" Text="Custom requirements file"/>
+                                <TextBlock Style="{StaticResource SectionText}"
+                                           Text="Install the packages listed in your own requirements file instead of a version from the list."/>
+                                <DockPanel LastChildFill="False">
+                                    <Button x:Name="CustomRequirementsButton" DockPanel.Dock="Left"
+                                            Style="{StaticResource SecondaryButton}">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock FontFamily="Segoe MDL2 Assets" FontSize="16" Text="&#xED25;"
+                                                       VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                            <TextBlock x:Name="CustomRequirementsText" Text="Select custom requirements file&#x2026;"
+                                                       VerticalAlignment="Center" MaxWidth="240" TextTrimming="CharacterEllipsis"/>
+                                        </StackPanel>
+                                    </Button>
+                                    <!-- Shown once a custom file is selected, to go back to the version list -->
+                                    <Button x:Name="ClearCustomRequirementsButton" DockPanel.Dock="Left"
+                                            Style="{StaticResource SecondaryButton}" MinWidth="40" Padding="0" Width="40"
+                                            Margin="8,0,0,0" Visibility="Collapsed" ToolTip="Clear custom requirements file">
+                                        <TextBlock FontFamily="Segoe MDL2 Assets" FontSize="12" Text="&#xE711;"/>
+                                    </Button>
+                                </DockPanel>
+                                <TextBlock Style="{StaticResource SectionTitle}" Text="Setup notebook" Margin="0,20,0,6"/>
+                                <Border Style="{StaticResource LicenseRow}">
+                                    <CheckBox x:Name="OpenNotebookCheckBox" IsChecked="True" FontSize="14">
+                                        <TextBlock TextWrapping="Wrap"
+                                                   Text="Open VS Code with the IBM Quantum account setup notebook after installation"/>
+                                    </CheckBox>
+                                </Border>
+                            </StackPanel>
+                        </Border>
+
+                        <Button x:Name="BackButton" Style="{StaticResource SecondaryButton}"
+                                HorizontalAlignment="Left" Margin="0,0,0,16">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock FontFamily="Segoe MDL2 Assets" FontSize="10" Text="&#xE76B;"
+                                           VerticalAlignment="Center" Margin="0,2,10,0"/>
+                                <TextBlock Text="Back" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                    </StackPanel>
+                </Grid>
             </StackPanel>
         </ScrollViewer>
 
@@ -1618,6 +1649,11 @@ function Config-window{
     $customRequirementsText = $window.FindName('CustomRequirementsText')
     $customRequirementsInfo = $window.FindName('CustomRequirementsInfo')
     $checkBoxOpenNotebook = $window.FindName('OpenNotebookCheckBox')
+    $buttonAdvanced = $window.FindName('AdvancedButton')
+    $buttonBack = $window.FindName('BackButton')
+    $mainPage = $window.FindName('MainPage')
+    $advancedPage = $window.FindName('AdvancedPage')
+    $contentScroll = $window.FindName('ContentScroll')
     $buttonProceed = $window.FindName('ContinueButton')
     $buttonCancel = $window.FindName('CancelButton')
     $hintText = $window.FindName('HintText')
@@ -1627,6 +1663,17 @@ function Config-window{
     # The window grows with its content, but not beyond the screen. Past that,
     # the content scrolls and the buttons at the bottom stay in view.
     $window.MaxHeight = [System.Windows.SystemParameters]::WorkArea.Height
+
+    $buttonAdvanced.Add_Click({
+        $mainPage.Visibility = [System.Windows.Visibility]::Hidden
+        $advancedPage.Visibility = [System.Windows.Visibility]::Visible
+        $contentScroll.ScrollToTop()
+    })
+
+    $buttonBack.Add_Click({
+        $advancedPage.Visibility = [System.Windows.Visibility]::Collapsed
+        $mainPage.Visibility = [System.Windows.Visibility]::Visible
+    })
 
 
     # Function to add a row with a checkbox and a license hyperlink to the license list
@@ -1728,9 +1775,15 @@ function Config-window{
         # 3. Populate the ComboBox
         foreach ($v in $versions) {
             $item = New-Object System.Windows.Controls.ComboBoxItem
-            $item.Content = $v
-            # Store the original filename structure in Tag for easy URL building later
-            $item.Tag = "requirements_" + $v.Replace(".", "_") + ".txt"
+            # Show "Qiskit 2.6" for "qiskit_2.6.3", or the full version when
+            # several patch releases of the same minor version are listed
+            $fullVersion = $v.Replace("qiskit_", "")
+            $minorVersion = $fullVersion -replace '^(\d+\.\d+)\..*$', '$1'
+            $sameMinor = @($versions | Where-Object { $_ -like "qiskit_$minorVersion.*" })
+            $item.Content = if ($sameMinor.Count -gt 1) { "Qiskit $fullVersion" } else { "Qiskit $minorVersion" }
+            $item.ToolTip = "Qiskit $fullVersion"
+            # Store the full version name in Tag, used for the installation
+            $item.Tag = $v
             $null = $comboBox.Items.Add($item)
         }
     }
@@ -1753,11 +1806,11 @@ function Config-window{
 
         # Tell the user what is still missing before they can continue
         if (-not $allChecked -and -not $global:checkSelection) {
-            $hintText.Text = "Accept all license agreements and select a Qiskit version or a custom requirements file to continue."
+            $hintText.Text = "Accept all license agreements and select a Qiskit version to continue."
         } elseif (-not $allChecked) {
             $hintText.Text = "Accept all license agreements to continue."
         } elseif (-not $global:checkSelection) {
-            $hintText.Text = "Select a Qiskit version or a custom requirements file to continue."
+            $hintText.Text = "Select a Qiskit version to continue."
         } else {
             $hintText.Text = ""
         }
@@ -1766,7 +1819,7 @@ function Config-window{
     # Event handler for selection changed
     $comboBox.Add_SelectionChanged({
         $selectedItem = $comboBox.SelectedItem
-        $global:qiskit_selection = $($selectedItem.Content)
+        $global:qiskit_selection = $($selectedItem.Tag)
 
         if ($null -ne $selectedItem) {
             $global:checkSelection = $true
@@ -1838,7 +1891,7 @@ function Config-window{
     # Go back to the version list
     $buttonClearCustomRequirements.Add_Click({
         $global:custom_requirements = $null
-        $global:qiskit_selection = $comboBox.SelectedItem.Content
+        $global:qiskit_selection = $comboBox.SelectedItem.Tag
         $global:checkSelection = $null -ne $comboBox.SelectedItem
 
         $comboBox.IsEnabled = $true
